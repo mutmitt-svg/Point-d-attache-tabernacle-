@@ -1,17 +1,22 @@
 import { openDB, type IDBPDatabase } from 'idb';
-import { supabase } from './supabase';
+import { recordPayment } from './db';
+import { DEFAULT_CHURCH_ID } from './firebase';
+import type { PaymentMethod } from './types';
 
 export interface QueuedPayment {
   client_id: string; // uuid v4 généré sur l'appareil — clé d'idempotence
+  church_id?: string;
   pledge_id: string;
   amount: number;
   currency: string;
-  method: string;
+  method: PaymentMethod;
   transaction_ref?: string | null;
   note?: string | null;
   member_signature_path?: string | null;
   collector_signature_path?: string | null;
   proof_path?: string | null;
+  gps_lat?: number | null;
+  gps_lng?: number | null;
   recorded_at: string; // ISO — horodatage local au moment de la saisie hors-ligne
   synced: boolean;
   error?: string;
@@ -50,42 +55,48 @@ export async function listQueuedPayments(): Promise<QueuedPayment[]> {
   return db.getAll(STORE);
 }
 
-export async function pendingCount(): Promise<number> {
+function belongsToChurch(row: QueuedPayment, churchId?: string): boolean {
+  if (!churchId) return true;
+  return row.church_id ? row.church_id === churchId : churchId === DEFAULT_CHURCH_ID;
+}
+
+export async function pendingCount(churchId?: string): Promise<number> {
   const rows = await listQueuedPayments();
-  return rows.filter((r) => !r.synced).length;
+  return rows.filter((r) => !r.synced && belongsToChurch(r, churchId)).length;
 }
 
 /**
- * Tente de synchroniser toutes les entrées non envoyées. Le RPC create_payment
- * est idempotent sur client_id : un même paiement rejoué deux fois ne crée
- * jamais deux écritures financières.
+ * Synchronise toutes les entrées non envoyées de l'église active vers Firestore.
+ * recordPayment utilise client_id comme ID de document : rejouer un paiement
+ * ne crée jamais de doublon.
  */
-export async function syncQueuedPayments(): Promise<{ ok: number; failed: number }> {
+export async function syncQueuedPayments(churchId = DEFAULT_CHURCH_ID): Promise<{ ok: number; failed: number }> {
   const db = await getDb();
   const rows: QueuedPayment[] = await db.getAll(STORE);
   let ok = 0;
   let failed = 0;
   for (const row of rows) {
-    if (row.synced) continue;
-    const { error } = await supabase.rpc('create_payment', {
-      p_pledge: row.pledge_id,
-      p_client_id: row.client_id,
-      p_amount: row.amount,
-      p_currency: row.currency,
-      p_method: row.method,
-      p_ref: row.transaction_ref ?? null,
-      p_note: row.note ?? null,
-      p_member_sig: row.member_signature_path ?? null,
-      p_collector_sig: row.collector_signature_path ?? null,
-      p_proof: row.proof_path ?? null,
-      p_offline_at: row.recorded_at,
-    });
-    if (error) {
-      failed += 1;
-      await db.put(STORE, { ...row, error: error.message });
-    } else {
+    if (row.synced || !belongsToChurch(row, churchId)) continue;
+    try {
+      await recordPayment(row.church_id || churchId, {
+        pledge_id: row.pledge_id,
+        client_id: row.client_id,
+        amount: row.amount,
+        currency: row.currency,
+        method: row.method,
+        transaction_ref: row.transaction_ref ?? null,
+        note: row.note ? `${row.note} (hors-ligne ${row.recorded_at})` : `Hors-ligne ${row.recorded_at}`,
+        member_signature_path: null,
+        collector_signature_path: null,
+        proof_path: null,
+        gps_lat: row.gps_lat ?? null,
+        gps_lng: row.gps_lng ?? null,
+      });
       ok += 1;
       await db.put(STORE, { ...row, synced: true, error: undefined });
+    } catch (error) {
+      failed += 1;
+      await db.put(STORE, { ...row, error: error instanceof Error ? error.message : String(error) });
     }
   }
   return { ok, failed };

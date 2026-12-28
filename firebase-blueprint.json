@@ -1,0 +1,483 @@
+{
+  "entities": {
+    "Church": {
+      "title": "Church",
+      "description": "Root church tenant document.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "currency": { "type": "string", "enum": ["USD", "CDF"] },
+        "owner_uid": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "currency", "created_at"]
+    },
+    "UsernameDirectory": {
+      "title": "UsernameDirectory",
+      "description": "Non-PII username-to-church routing lookup for forgot-password notifications.",
+      "type": "object",
+      "properties": {
+        "church_id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "username": { "type": "string", "pattern": "^[a-z0-9._\\-]{3,32}$", "minLength": 3, "maxLength": 32 }
+      },
+      "required": ["church_id", "username"]
+    },
+    "Profile": {
+      "title": "Profile",
+      "description": "User application profile and role (no email/phone PII stored).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "church_id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "full_name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "username": { "type": "string", "pattern": "^[a-z0-9._\\-]{3,32}$", "maxLength": 32 },
+        "role": { "type": "string", "enum": ["super_admin", "admin", "treasurer", "collector", "neighborhood_manager", "auditor", "deacon", "member"] },
+        "member_id": { "type": "string", "maxLength": 128 },
+        "active": { "type": "boolean" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "church_id", "full_name", "role", "active", "created_at", "updated_at"]
+    },
+    "Neighborhood": {
+      "title": "Neighborhood",
+      "description": "Geographic neighborhood reference for member grouping and recovery.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "commune": { "type": "string", "maxLength": 100 },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "created_at"]
+    },
+    "ChurchGroup": {
+      "title": "ChurchGroup",
+      "description": "Church department or ministry group.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "created_at"]
+    },
+    "Member": {
+      "title": "Member",
+      "description": "Church member record containing administrative contact PII.",
+      "type": "object",
+      "properties": {
+        "member_no": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "full_name": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "sex": { "type": "string", "enum": ["M", "F", "other"] },
+        "phone": { "type": "string", "maxLength": 40 },
+        "whatsapp": { "type": "string", "maxLength": 40 },
+        "address": { "type": "string", "maxLength": 250 },
+        "avenue": { "type": "string", "maxLength": 120 },
+        "neighborhood_id": { "type": "string", "maxLength": 128 },
+        "group_id": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["active", "absent", "transferred", "deceased", "suspended", "archived"] },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "created_by": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["member_no", "full_name", "status", "created_by", "created_at", "updated_at"]
+    },
+    "Campaign": {
+      "title": "Campaign",
+      "description": "Fundraising campaign grouping member pledges.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "target_amount": { "type": "number" },
+        "currency": { "type": "string", "enum": ["USD", "CDF"] },
+        "starts_on": { "type": "string", "maxLength": 20 },
+        "due_on": { "type": "string", "maxLength": 20 },
+        "state": { "type": "string", "enum": ["draft", "active", "suspended", "closed", "archived"] },
+        "allow_overpayment": { "type": "boolean" },
+        "created_by": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "currency", "state", "allow_overpayment", "created_by", "created_at", "updated_at"]
+    },
+    "Pledge": {
+      "title": "Pledge",
+      "description": "Member financial commitment for a campaign.",
+      "type": "object",
+      "properties": {
+        "member_id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "campaign_id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "amount": { "type": "number", "minimum": 0, "description": "Montant souscrit (0 = montant libre / facultatif)." },
+        "currency": { "type": "string", "enum": ["USD", "CDF"] },
+        "due_on": { "type": "string", "maxLength": 20 },
+        "paid_amount": { "type": "number" },
+        "balance": { "type": "number" },
+        "status": { "type": "string", "enum": ["non_commence", "paiement_faible", "a_moitie", "paiement_avance", "solde", "en_retard", "annule"] },
+        "note": { "type": "string", "maxLength": 500 },
+        "created_by": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["member_id", "campaign_id", "amount", "currency", "paid_amount", "balance", "status", "created_by", "created_at", "updated_at"]
+    },
+    "CashSession": {
+      "title": "CashSession",
+      "description": "Collector cash register session for cash payments.",
+      "type": "object",
+      "properties": {
+        "collector_id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "opened_at": { "type": "string", "format": "date-time" },
+        "closed_at": { "type": "string", "format": "date-time" },
+        "state": { "type": "string", "enum": ["open", "submitted", "validated", "closed"] },
+        "declared_cash": { "type": "number" },
+        "variance_note": { "type": "string", "maxLength": 500 },
+        "validated_by": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["collector_id", "opened_at", "state"]
+    },
+    "CashHandover": {
+      "title": "CashHandover",
+      "description": "Cash handover record from collector to treasurer.",
+      "type": "object",
+      "properties": {
+        "session_id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "collector_id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "amount": { "type": "number" },
+        "slip_no": { "type": "string", "maxLength": 60 },
+        "state": { "type": "string", "enum": ["submitted", "validated", "rejected"] },
+        "submitted_at": { "type": "string", "format": "date-time" },
+        "validated_at": { "type": "string", "format": "date-time" },
+        "validated_by": { "type": "string", "maxLength": 128 },
+        "rejection_reason": { "type": "string", "maxLength": 500 }
+      },
+      "required": ["session_id", "collector_id", "amount", "slip_no", "state", "submitted_at"]
+    },
+    "Payment": {
+      "title": "Payment",
+      "description": "Financial payment document keyed by idempotent client_id.",
+      "type": "object",
+      "properties": {
+        "pledge_id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "member_id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "campaign_id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "collector_id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "cash_session_id": { "type": "string", "maxLength": 128 },
+        "client_id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "amount": { "type": "number" },
+        "currency": { "type": "string", "enum": ["USD", "CDF"] },
+        "method": { "type": "string", "enum": ["cash", "mpesa", "airtel_money", "orange_money", "bank", "other"] },
+        "transaction_ref": { "type": "string", "maxLength": 120 },
+        "note": { "type": "string", "maxLength": 500 },
+        "member_signature_path": { "type": "string", "maxLength": 300 },
+        "collector_signature_path": { "type": "string", "maxLength": 300 },
+        "proof_path": { "type": "string", "maxLength": 300 },
+        "gps_lat": { "type": "number", "minimum": -90, "maximum": 90 },
+        "gps_lng": { "type": "number", "minimum": -180, "maximum": 180 },
+        "receipt_no": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "verification_token": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "state": { "type": "string", "enum": ["pending", "validated", "void_requested", "voided"] },
+        "occurred_at": { "type": "string", "format": "date-time" },
+        "validated_at": { "type": "string", "format": "date-time" },
+        "validated_by": { "type": "string", "maxLength": 128 },
+        "void_reason": { "type": "string", "maxLength": 500 },
+        "voided_at": { "type": "string", "format": "date-time" },
+        "voided_by": { "type": "string", "maxLength": 128 },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["pledge_id", "member_id", "campaign_id", "collector_id", "client_id", "amount", "currency", "method", "receipt_no", "verification_token", "state", "occurred_at", "created_at"]
+    },
+    "CollectionVisit": {
+      "title": "CollectionVisit",
+      "description": "Scheduled follow-up visit for pledge recovery.",
+      "type": "object",
+      "properties": {
+        "member_id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "campaign_id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "collector_id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "planned_on": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string", "enum": ["a_faire", "visite", "absent", "promesse", "paye_partiel", "refus", "a_reprogrammer"] },
+        "notes": { "type": "string", "maxLength": 500 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["member_id", "campaign_id", "collector_id", "status", "created_at", "updated_at"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable append-only audit log entry.",
+      "type": "object",
+      "properties": {
+        "actor_id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "action": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "entity": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "entity_id": { "type": "string", "maxLength": 128 },
+        "metadata": { "type": "object" },
+        "occurred_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actor_id", "action", "entity", "metadata", "occurred_at"]
+    },
+    "ChurchSettings": {
+      "title": "ChurchSettings",
+      "description": "General church financial settings.",
+      "type": "object",
+      "properties": {
+        "church_id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "require_payment_validation": { "type": "boolean" },
+        "allow_overpayment_default": { "type": "boolean" },
+        "gps_enabled": { "type": "boolean" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["church_id", "require_payment_validation", "allow_overpayment_default", "gps_enabled", "updated_at"]
+    },
+    "ReceiptVerification": {
+      "title": "ReceiptVerification",
+      "description": "Minimal public receipt verification record without any PII.",
+      "type": "object",
+      "properties": {
+        "church_id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "receipt_no": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "amount": { "type": "number" },
+        "currency": { "type": "string", "enum": ["USD", "CDF"] },
+        "occurred_at": { "type": "string", "format": "date-time" },
+        "church_name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "state": { "type": "string", "enum": ["pending", "validated", "void_requested", "voided"] }
+      },
+      "required": ["church_id", "receipt_no", "amount", "currency", "occurred_at", "church_name", "state"]
+    },
+    "PasswordResetRequest": {
+      "title": "PasswordResetRequest",
+      "description": "Forgotten password signal submitted by a user for super admin review.",
+      "type": "object",
+      "properties": {
+        "username": { "type": "string", "pattern": "^[a-z0-9._\\-]{3,32}$", "minLength": 3, "maxLength": 32 },
+        "note": { "type": "string", "maxLength": 250 },
+        "status": { "type": "string", "enum": ["pending", "resolved"] },
+        "created_at": { "type": "string", "format": "date-time" },
+        "resolved_at": { "type": "string", "format": "date-time" },
+        "resolved_by": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 }
+      },
+      "required": ["username", "status", "created_at"]
+    },
+    "AttendanceSession": {
+      "title": "AttendanceSession",
+      "description": "Church worship service or meeting roll-call session managed by deacons/ushers.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "service_date": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "service_type": { "type": "string", "enum": ["sunday_service", "midweek_service", "prayer", "youth", "special", "other"] },
+        "status": { "type": "string", "enum": ["open", "closed"] },
+        "present_count": { "type": "number" },
+        "absent_count": { "type": "number" },
+        "excused_count": { "type": "number" },
+        "headcount_men": { "type": "number" },
+        "headcount_women": { "type": "number" },
+        "headcount_children": { "type": "number" },
+        "headcount_visitors": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 500 },
+        "created_by": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "service_date", "service_type", "status", "present_count", "absent_count", "excused_count", "created_by", "created_at", "updated_at"]
+    },
+    "AttendanceRecord": {
+      "title": "AttendanceRecord",
+      "description": "Per-member attendance or absence mark for a service session.",
+      "type": "object",
+      "properties": {
+        "session_id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "member_id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "service_date": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "status": { "type": "string", "enum": ["present", "absent", "excused"] },
+        "note": { "type": "string", "maxLength": 300 },
+        "recorded_by": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "recorded_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["session_id", "member_id", "service_date", "status", "recorded_by", "recorded_at", "updated_at"]
+    },
+    "PastoralVisit": {
+      "title": "PastoralVisit",
+      "description": "Pastoral home or hospital visit planned and reported by deacons and ushers.",
+      "type": "object",
+      "properties": {
+        "member_id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "reason": { "type": "string", "enum": ["absence", "illness", "bereavement", "new_member", "encouragement", "family", "other"] },
+        "priority": { "type": "string", "enum": ["urgent", "normal", "low"] },
+        "planned_on": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "planned_time": { "type": "string", "maxLength": 10 },
+        "meeting_place": { "type": "string", "maxLength": 200 },
+        "visitor_name": { "type": "string", "maxLength": 120 },
+        "assigned_to": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["planned", "visited", "absent_home", "reschedule", "cancelled"] },
+        "visited_on": { "type": "string", "maxLength": 20 },
+        "prep_notes": { "type": "string", "maxLength": 500 },
+        "report_notes": { "type": "string", "maxLength": 1000 },
+        "prayer_request": { "type": "string", "maxLength": 500 },
+        "follow_up_needed": { "type": "boolean" },
+        "next_visit_on": { "type": "string", "maxLength": 20 },
+        "created_by": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["member_id", "reason", "priority", "planned_on", "status", "follow_up_needed", "created_by", "created_at", "updated_at"]
+    },
+    "Newcomer": {
+      "title": "Newcomer",
+      "description": "First-time worship visitor or newcomer logged by deacons/ushers for welcome follow-up.",
+      "type": "object",
+      "properties": {
+        "session_id": { "type": "string", "maxLength": 128 },
+        "visit_date": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "full_name": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "whatsapp": { "type": "string", "maxLength": 40 },
+        "neighborhood_id": { "type": "string", "maxLength": 128 },
+        "address": { "type": "string", "maxLength": 200 },
+        "invited_by": { "type": "string", "maxLength": 120 },
+        "prayer_request": { "type": "string", "maxLength": 500 },
+        "follow_up_status": { "type": "string", "enum": ["pending", "contacted", "visit_planned", "integrated"] },
+        "converted_member_id": { "type": "string", "maxLength": 128 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "recorded_by": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["visit_date", "full_name", "follow_up_status", "recorded_by", "created_at", "updated_at"]
+    },
+    "PastoralCase": {
+      "title": "PastoralCase",
+      "description": "Prayer request or sensitive pastoral care case tracked by deacons and escalated to pastors.",
+      "type": "object",
+      "properties": {
+        "member_id": { "type": "string", "maxLength": 128 },
+        "person_name": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "category": { "type": "string", "enum": ["prayer", "illness", "bereavement", "hospital", "family", "thanksgiving", "other"] },
+        "urgency": { "type": "string", "enum": ["urgent", "normal"] },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 600 },
+        "prayer_status": { "type": "string", "enum": ["in_prayer", "sent_to_pastor", "resolved"] },
+        "pastor_note": { "type": "string", "maxLength": 500 },
+        "source_visit_id": { "type": "string", "maxLength": 128 },
+        "created_by": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["person_name", "category", "urgency", "summary", "prayer_status", "created_by", "created_at", "updated_at"]
+    },
+    "DeaconDuty": {
+      "title": "DeaconDuty",
+      "description": "Deacon and usher service duty assignment for worship services and weekly visits.",
+      "type": "object",
+      "properties": {
+        "service_date": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "service_type": { "type": "string", "enum": ["sunday_service", "midweek_service", "prayer", "youth", "special", "other"] },
+        "service_title": { "type": "string", "maxLength": 120 },
+        "duty_role": { "type": "string", "enum": ["accueil", "rangees", "sainte_cene", "ordre", "visites", "autre"] },
+        "deacon_name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "assigned_to": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["scheduled", "confirmed", "completed", "excused"] },
+        "notes": { "type": "string", "maxLength": 300 },
+        "created_by": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["service_date", "service_type", "duty_role", "deacon_name", "status", "created_by", "created_at", "updated_at"]
+    }
+  },
+  "firestore": {
+    "/profiles/{userId}": {
+      "schema": { "$ref": "#/entities/Profile" },
+      "description": "User profiles keyed by Firebase Auth UID."
+    },
+    "/username_directory/{username}": {
+      "schema": { "$ref": "#/entities/UsernameDirectory" },
+      "description": "Get-only routing lookup mapping usernames to their church_id."
+    },
+    "/password_reset_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/PasswordResetRequest" },
+      "description": "Legacy forgotten password notifications readable and resolvable by main super_admin."
+    },
+    "/receipt_verifications/{token}": {
+      "schema": { "$ref": "#/entities/ReceiptVerification" },
+      "description": "Public QR verification lookup (get-only, zero PII)."
+    },
+    "/churches/{churchId}": {
+      "schema": { "$ref": "#/entities/Church" },
+      "description": "Root church document."
+    },
+    "/churches/{churchId}/password_reset_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/PasswordResetRequest" },
+      "description": "Church-isolated forgotten password notifications readable and resolvable only by that church's super_admin."
+    },
+    "/churches/{churchId}/neighborhoods/{neighborhoodId}": {
+      "schema": { "$ref": "#/entities/Neighborhood" },
+      "description": "Neighborhood reference list for a church."
+    },
+    "/churches/{churchId}/church_groups/{groupId}": {
+      "schema": { "$ref": "#/entities/ChurchGroup" },
+      "description": "Church groups and departments."
+    },
+    "/churches/{churchId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/Member" },
+      "description": "Church members registry."
+    },
+    "/churches/{churchId}/campaigns/{campaignId}": {
+      "schema": { "$ref": "#/entities/Campaign" },
+      "description": "Fundraising campaigns."
+    },
+    "/churches/{churchId}/pledges/{pledgeId}": {
+      "schema": { "$ref": "#/entities/Pledge" },
+      "description": "Member pledges tied to campaigns."
+    },
+    "/churches/{churchId}/cash_sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/CashSession" },
+      "description": "Collector cash sessions."
+    },
+    "/churches/{churchId}/cash_handovers/{handoverId}": {
+      "schema": { "$ref": "#/entities/CashHandover" },
+      "description": "Cash handover submissions to treasurer."
+    },
+    "/churches/{churchId}/payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/Payment" },
+      "description": "Payments keyed by client_id for idempotent offline sync."
+    },
+    "/churches/{churchId}/collection_visits/{visitId}": {
+      "schema": { "$ref": "#/entities/CollectionVisit" },
+      "description": "Planned recovery visits."
+    },
+    "/churches/{churchId}/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable append-only audit logs."
+    },
+    "/churches/{churchId}/settings/{settingsId}": {
+      "schema": { "$ref": "#/entities/ChurchSettings" },
+      "description": "Church general settings."
+    },
+    "/churches/{churchId}/attendance_sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/AttendanceSession" },
+      "description": "Worship service and meeting attendance sessions managed by deacons."
+    },
+    "/churches/{churchId}/attendance_records/{recordId}": {
+      "schema": { "$ref": "#/entities/AttendanceRecord" },
+      "description": "Member attendance/absence records per service session."
+    },
+    "/churches/{churchId}/pastoral_visits/{visitId}": {
+      "schema": { "$ref": "#/entities/PastoralVisit" },
+      "description": "Pastoral visits planned and completed by deacons and ushers."
+    },
+    "/churches/{churchId}/newcomers/{newcomerId}": {
+      "schema": { "$ref": "#/entities/Newcomer" },
+      "description": "Sunday and service newcomers/visitors registered for 48h welcome follow-up."
+    },
+    "/churches/{churchId}/pastoral_cases/{caseId}": {
+      "schema": { "$ref": "#/entities/PastoralCase" },
+      "description": "Prayer requests and sensitive pastoral care cases."
+    },
+    "/churches/{churchId}/deacon_duties/{dutyId}": {
+      "schema": { "$ref": "#/entities/DeaconDuty" },
+      "description": "Deacon and usher service duty schedules."
+    }
+  }
+}

@@ -1,0 +1,1033 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------- Global Primitives ----------
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isSignedIn() { return request.auth != null; }
+    function isVerified() {
+      return isSignedIn() && (
+        request.auth.token.email_verified == true ||
+        request.auth.token.firebase.sign_in_provider == 'password'
+      );
+    }
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function isValidUsername(u) {
+      return u is string && u.size() >= 3 && u.size() <= 32 && u.matches('^[a-z0-9._\\-]+$');
+    }
+    function isBootstrappedAdmin() {
+      return isSignedIn() && request.auth.token.email_verified == true && request.auth.token.email == 'mutmitt@gmail.com';
+    }
+    function isBootstrappedMainAdmin(churchId) {
+      return churchId == 'main' && isBootstrappedAdmin();
+    }
+    function profilePath(uid) {
+      return /databases/$(database)/documents/profiles/$(uid);
+    }
+    function hasProfile() {
+      return isSignedIn() && exists(profilePath(request.auth.uid));
+    }
+    function myProfile() {
+      return get(profilePath(request.auth.uid)).data;
+    }
+    function isActiveMemberOf(churchId) {
+      return isVerified() && (
+        isBootstrappedMainAdmin(churchId) ||
+        (hasProfile() && myProfile().active == true && myProfile().church_id == churchId)
+      );
+    }
+    function isStaff(churchId) {
+      return isBootstrappedMainAdmin(churchId) || (
+        isActiveMemberOf(churchId) &&
+        myProfile().role in ['super_admin', 'admin', 'treasurer', 'collector', 'neighborhood_manager', 'auditor']
+      );
+    }
+    function isFinanceAdmin(churchId) {
+      return isBootstrappedMainAdmin(churchId) || (
+        isActiveMemberOf(churchId) &&
+        myProfile().role in ['super_admin', 'admin', 'treasurer']
+      );
+    }
+    function isSuperAdmin(churchId) {
+      return isBootstrappedMainAdmin(churchId) || (
+        isActiveMemberOf(churchId) && myProfile().role == 'super_admin'
+      );
+    }
+    function isCollectorOrFinance(churchId) {
+      return isBootstrappedMainAdmin(churchId) || (
+        isActiveMemberOf(churchId) &&
+        myProfile().role in ['super_admin', 'admin', 'treasurer', 'collector']
+      );
+    }
+    function isRecoveryPlanner(churchId) {
+      return isBootstrappedMainAdmin(churchId) || (
+        isActiveMemberOf(churchId) &&
+        myProfile().role in ['super_admin', 'admin', 'treasurer', 'neighborhood_manager']
+      );
+    }
+    function isAuditReader(churchId) {
+      return isBootstrappedMainAdmin(churchId) || (
+        isActiveMemberOf(churchId) &&
+        myProfile().role in ['super_admin', 'admin', 'treasurer', 'auditor']
+      );
+    }
+    function isSettingsAdmin(churchId) {
+      return isBootstrappedMainAdmin(churchId) || (
+        isActiveMemberOf(churchId) &&
+        myProfile().role in ['super_admin', 'admin']
+      );
+    }
+    function isDeacon(churchId) {
+      return isActiveMemberOf(churchId) && myProfile().role == 'deacon';
+    }
+    function isAttendanceOperator(churchId) {
+      return isBootstrappedMainAdmin(churchId) || (
+        isActiveMemberOf(churchId) &&
+        myProfile().role in ['super_admin', 'admin', 'deacon', 'neighborhood_manager']
+      );
+    }
+    function isMemberDirectoryWriter(churchId) {
+      return isFinanceAdmin(churchId) || isDeacon(churchId);
+    }
+    function isLinkedMember(churchId, memberId) {
+      return isActiveMemberOf(churchId) &&
+        myProfile().role == 'member' &&
+        ('member_id' in myProfile()) &&
+        myProfile().member_id is string &&
+        myProfile().member_id == memberId;
+    }
+    function optStr(data, key, maxLen) {
+      return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= maxLen);
+    }
+    function optNum(data, key) {
+      return !(key in data) || data[key] == null || (data[key] is number && data[key] >= 0);
+    }
+    function optBool(data, key) {
+      return !(key in data) || data[key] == null || data[key] is bool;
+    }
+    function isDemoDoc(data) {
+      return ('is_demo' in data) && data.is_demo == true;
+    }
+    function guardDemoFlag(data, churchId) {
+      return !isDemoDoc(data) || isSuperAdmin(churchId);
+    }
+    function isDemoCreate(data, churchId) {
+      return isDemoDoc(data) && isSuperAdmin(churchId);
+    }
+    function isCurrency(val) {
+      return val is string && val in ['USD', 'CDF'];
+    }
+
+    // ---------- Validation Blueprints ----------
+    function isValidProfile(data, userId) {
+      return data.keys().hasAll(['id', 'church_id', 'full_name', 'role', 'active', 'created_at', 'updated_at']) &&
+        data.keys().hasOnly(['id', 'church_id', 'full_name', 'username', 'role', 'member_id', 'active', 'created_at', 'updated_at']) &&
+        data.id == userId &&
+        isValidId(data.church_id) &&
+        data.full_name is string && data.full_name.size() >= 1 && data.full_name.size() <= 120 &&
+        (!('username' in data) || data.username == null || isValidUsername(data.username)) &&
+        data.role in ['super_admin', 'admin', 'treasurer', 'collector', 'neighborhood_manager', 'auditor', 'deacon', 'member'] &&
+        optStr(data, 'member_id', 128) &&
+        data.active is bool &&
+        data.created_at is timestamp &&
+        data.updated_at is timestamp;
+    }
+
+    function isValidPasswordResetRequest(data) {
+      return data.keys().hasAll(['username', 'status', 'created_at']) &&
+        data.keys().hasOnly(['username', 'note', 'status', 'created_at', 'resolved_at', 'resolved_by']) &&
+        isValidUsername(data.username) &&
+        optStr(data, 'note', 250) &&
+        data.status in ['pending', 'resolved'] &&
+        data.created_at is timestamp &&
+        (!('resolved_at' in data) || data.resolved_at == null || data.resolved_at is timestamp) &&
+        optStr(data, 'resolved_by', 128);
+    }
+
+    function isValidChurch(data) {
+      return data.keys().hasAll(['name', 'currency', 'created_at']) &&
+        data.keys().hasOnly(['name', 'currency', 'owner_uid', 'created_at']) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        isCurrency(data.currency) &&
+        (!('owner_uid' in data) || data.owner_uid == null || isValidId(data.owner_uid)) &&
+        data.created_at is timestamp;
+    }
+
+    function isValidUsernameDirectory(data, uname) {
+      return data.keys().hasAll(['church_id', 'username']) &&
+        data.keys().hasOnly(['church_id', 'username']) &&
+        isValidId(data.church_id) &&
+        data.username == uname &&
+        isValidUsername(uname);
+    }
+
+    function isValidNeighborhood(data) {
+      return data.keys().hasAll(['name', 'created_at']) &&
+        data.keys().hasOnly(['name', 'commune', 'is_demo', 'created_at']) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+        optStr(data, 'commune', 100) &&
+        optBool(data, 'is_demo') &&
+        data.created_at is timestamp;
+    }
+
+    function isValidChurchGroup(data) {
+      return data.keys().hasAll(['name', 'created_at']) &&
+        data.keys().hasOnly(['name', 'is_demo', 'created_at']) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+        optBool(data, 'is_demo') &&
+        data.created_at is timestamp;
+    }
+
+    function isValidMember(data) {
+      return data.keys().hasAll(['member_no', 'full_name', 'status', 'created_by', 'created_at', 'updated_at']) &&
+        data.keys().hasOnly([
+          'member_no', 'full_name', 'sex', 'phone', 'whatsapp', 'address', 'avenue',
+          'neighborhood_id', 'group_id', 'status', 'notes', 'is_demo', 'created_by', 'created_at', 'updated_at'
+        ]) &&
+        data.member_no is string && data.member_no.size() >= 1 && data.member_no.size() <= 40 &&
+        data.full_name is string && data.full_name.size() >= 1 && data.full_name.size() <= 150 &&
+        (!('sex' in data) || data.sex == null || data.sex in ['M', 'F', 'other']) &&
+        optStr(data, 'phone', 40) &&
+        optStr(data, 'whatsapp', 40) &&
+        optStr(data, 'address', 250) &&
+        optStr(data, 'avenue', 120) &&
+        optStr(data, 'neighborhood_id', 128) &&
+        optStr(data, 'group_id', 128) &&
+        data.status in ['active', 'absent', 'transferred', 'deceased', 'suspended', 'archived'] &&
+        optStr(data, 'notes', 1000) &&
+        optBool(data, 'is_demo') &&
+        isValidId(data.created_by) &&
+        data.created_at is timestamp &&
+        data.updated_at is timestamp;
+    }
+
+    function isValidCampaign(data) {
+      return data.keys().hasAll(['name', 'currency', 'state', 'allow_overpayment', 'created_by', 'created_at', 'updated_at']) &&
+        data.keys().hasOnly([
+          'name', 'description', 'target_amount', 'currency', 'starts_on', 'due_on',
+          'state', 'allow_overpayment', 'is_demo', 'created_by', 'created_at', 'updated_at'
+        ]) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 150 &&
+        optStr(data, 'description', 1000) &&
+        optNum(data, 'target_amount') &&
+        isCurrency(data.currency) &&
+        optStr(data, 'starts_on', 20) &&
+        optStr(data, 'due_on', 20) &&
+        data.state in ['draft', 'active', 'suspended', 'closed', 'archived'] &&
+        data.allow_overpayment is bool &&
+        optBool(data, 'is_demo') &&
+        isValidId(data.created_by) &&
+        data.created_at is timestamp &&
+        data.updated_at is timestamp;
+    }
+
+    function isValidPledge(data) {
+      return data.keys().hasAll(['member_id', 'campaign_id', 'amount', 'currency', 'paid_amount', 'balance', 'status', 'created_by', 'created_at', 'updated_at']) &&
+        data.keys().hasOnly([
+          'member_id', 'campaign_id', 'amount', 'currency', 'due_on',
+          'paid_amount', 'balance', 'status', 'note', 'is_demo', 'created_by', 'created_at', 'updated_at'
+        ]) &&
+        isValidId(data.member_id) &&
+        isValidId(data.campaign_id) &&
+        data.amount is number && data.amount >= 0 &&
+        isCurrency(data.currency) &&
+        optStr(data, 'due_on', 20) &&
+        data.paid_amount is number && data.paid_amount >= 0 &&
+        data.balance is number && data.balance >= 0 &&
+        data.status in ['non_commence', 'paiement_faible', 'a_moitie', 'paiement_avance', 'solde', 'en_retard', 'annule'] &&
+        optStr(data, 'note', 500) &&
+        optBool(data, 'is_demo') &&
+        isValidId(data.created_by) &&
+        data.created_at is timestamp &&
+        data.updated_at is timestamp;
+    }
+
+    function isValidCashSession(data) {
+      return data.keys().hasAll(['collector_id', 'opened_at', 'state']) &&
+        data.keys().hasOnly(['collector_id', 'opened_at', 'closed_at', 'state', 'declared_cash', 'variance_note', 'validated_by']) &&
+        isValidId(data.collector_id) &&
+        data.opened_at is timestamp &&
+        (!('closed_at' in data) || data.closed_at == null || data.closed_at is timestamp) &&
+        data.state in ['open', 'submitted', 'validated', 'closed'] &&
+        optNum(data, 'declared_cash') &&
+        optStr(data, 'variance_note', 500) &&
+        optStr(data, 'validated_by', 128);
+    }
+
+    function isValidCashHandover(data) {
+      return data.keys().hasAll(['session_id', 'collector_id', 'amount', 'slip_no', 'state', 'submitted_at']) &&
+        data.keys().hasOnly([
+          'session_id', 'collector_id', 'amount', 'slip_no', 'state',
+          'submitted_at', 'validated_at', 'validated_by', 'rejection_reason'
+        ]) &&
+        isValidId(data.session_id) &&
+        isValidId(data.collector_id) &&
+        data.amount is number && data.amount > 0 &&
+        data.slip_no is string && data.slip_no.size() >= 1 && data.slip_no.size() <= 60 &&
+        data.state in ['submitted', 'validated', 'rejected'] &&
+        data.submitted_at is timestamp &&
+        (!('validated_at' in data) || data.validated_at == null || data.validated_at is timestamp) &&
+        optStr(data, 'validated_by', 128) &&
+        optStr(data, 'rejection_reason', 500);
+    }
+
+    function isValidPayment(data, paymentId) {
+      return data.keys().hasAll([
+          'pledge_id', 'member_id', 'campaign_id', 'collector_id', 'client_id',
+          'amount', 'currency', 'method', 'receipt_no', 'verification_token',
+          'state', 'occurred_at', 'created_at'
+        ]) &&
+        data.keys().hasOnly([
+          'pledge_id', 'member_id', 'campaign_id', 'collector_id', 'cash_session_id',
+          'client_id', 'amount', 'currency', 'method', 'transaction_ref', 'note',
+          'member_signature_path', 'collector_signature_path', 'proof_path',
+          'gps_lat', 'gps_lng',
+          'receipt_no', 'verification_token', 'state', 'occurred_at',
+          'validated_at', 'validated_by', 'void_reason', 'voided_at', 'voided_by', 'is_demo', 'created_at'
+        ]) &&
+        isValidId(data.pledge_id) &&
+        isValidId(data.member_id) &&
+        isValidId(data.campaign_id) &&
+        isValidId(data.collector_id) &&
+        optStr(data, 'cash_session_id', 128) &&
+        data.client_id == paymentId &&
+        data.amount is number && data.amount > 0 &&
+        isCurrency(data.currency) &&
+        data.method in ['cash', 'mpesa', 'airtel_money', 'orange_money', 'bank', 'other'] &&
+        optStr(data, 'transaction_ref', 120) &&
+        optStr(data, 'note', 500) &&
+        optStr(data, 'member_signature_path', 300) &&
+        optStr(data, 'collector_signature_path', 300) &&
+        optStr(data, 'proof_path', 300) &&
+        (!('gps_lat' in data) || data.gps_lat == null || (data.gps_lat is number && data.gps_lat >= -90 && data.gps_lat <= 90)) &&
+        (!('gps_lng' in data) || data.gps_lng == null || (data.gps_lng is number && data.gps_lng >= -180 && data.gps_lng <= 180)) &&
+        data.receipt_no is string && data.receipt_no.size() >= 1 && data.receipt_no.size() <= 60 &&
+        isValidId(data.verification_token) &&
+        data.state in ['pending', 'validated', 'void_requested', 'voided'] &&
+        data.occurred_at is timestamp &&
+        (!('validated_at' in data) || data.validated_at == null || data.validated_at is timestamp) &&
+        optStr(data, 'validated_by', 128) &&
+        optStr(data, 'void_reason', 500) &&
+        (!('voided_at' in data) || data.voided_at == null || data.voided_at is timestamp) &&
+        optStr(data, 'voided_by', 128) &&
+        optBool(data, 'is_demo') &&
+        data.created_at is timestamp;
+    }
+
+    function isValidCollectionVisit(data) {
+      return data.keys().hasAll(['member_id', 'campaign_id', 'collector_id', 'status', 'created_at', 'updated_at']) &&
+        data.keys().hasOnly(['member_id', 'campaign_id', 'collector_id', 'planned_on', 'status', 'notes', 'is_demo', 'created_at', 'updated_at']) &&
+        isValidId(data.member_id) &&
+        isValidId(data.campaign_id) &&
+        isValidId(data.collector_id) &&
+        optStr(data, 'planned_on', 20) &&
+        data.status in ['a_faire', 'visite', 'absent', 'promesse', 'paye_partiel', 'refus', 'a_reprogrammer'] &&
+        optStr(data, 'notes', 500) &&
+        optBool(data, 'is_demo') &&
+        data.created_at is timestamp &&
+        data.updated_at is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['actor_id', 'action', 'entity', 'metadata', 'occurred_at']) &&
+        data.keys().hasOnly(['actor_id', 'action', 'entity', 'entity_id', 'metadata', 'occurred_at']) &&
+        isValidId(data.actor_id) &&
+        data.action is string && data.action.size() >= 1 && data.action.size() <= 80 &&
+        data.entity is string && data.entity.size() >= 1 && data.entity.size() <= 60 &&
+        optStr(data, 'entity_id', 128) &&
+        data.metadata is map && data.metadata.size() <= 20 &&
+        data.occurred_at is timestamp;
+    }
+
+    function isValidSettings(data, churchId) {
+      return data.keys().hasAll(['church_id', 'require_payment_validation', 'allow_overpayment_default', 'gps_enabled', 'updated_at']) &&
+        data.keys().hasOnly(['church_id', 'require_payment_validation', 'allow_overpayment_default', 'gps_enabled', 'updated_at']) &&
+        data.church_id == churchId &&
+        data.require_payment_validation is bool &&
+        data.allow_overpayment_default is bool &&
+        data.gps_enabled is bool &&
+        data.updated_at is timestamp;
+    }
+
+    function isValidReceiptVerification(data) {
+      return data.keys().hasAll(['church_id', 'receipt_no', 'amount', 'currency', 'occurred_at', 'church_name', 'state']) &&
+        data.keys().hasOnly(['church_id', 'receipt_no', 'amount', 'currency', 'occurred_at', 'church_name', 'state', 'is_demo']) &&
+        isValidId(data.church_id) &&
+        data.receipt_no is string && data.receipt_no.size() >= 1 && data.receipt_no.size() <= 60 &&
+        data.amount is number && data.amount > 0 &&
+        isCurrency(data.currency) &&
+        data.occurred_at is timestamp &&
+        data.church_name is string && data.church_name.size() >= 1 && data.church_name.size() <= 120 &&
+        data.state in ['pending', 'validated', 'void_requested', 'voided'] &&
+        optBool(data, 'is_demo');
+    }
+
+    function isValidAttendanceSession(data) {
+      return data.keys().hasAll([
+          'title', 'service_date', 'service_type', 'status',
+          'present_count', 'absent_count', 'excused_count', 'created_by', 'created_at', 'updated_at'
+        ]) &&
+        data.keys().hasOnly([
+          'title', 'service_date', 'service_type', 'status',
+          'present_count', 'absent_count', 'excused_count',
+          'headcount_men', 'headcount_women', 'headcount_children', 'headcount_visitors',
+          'notes', 'created_by', 'created_at', 'updated_at'
+        ]) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.service_date is string && data.service_date.size() >= 1 && data.service_date.size() <= 20 &&
+        data.service_type in ['sunday_service', 'midweek_service', 'prayer', 'youth', 'special', 'other'] &&
+        data.status in ['open', 'closed'] &&
+        data.present_count is number && data.present_count >= 0 &&
+        data.absent_count is number && data.absent_count >= 0 &&
+        data.excused_count is number && data.excused_count >= 0 &&
+        optNum(data, 'headcount_men') &&
+        optNum(data, 'headcount_women') &&
+        optNum(data, 'headcount_children') &&
+        optNum(data, 'headcount_visitors') &&
+        optStr(data, 'notes', 500) &&
+        isValidId(data.created_by) &&
+        data.created_at is timestamp &&
+        data.updated_at is timestamp;
+    }
+
+    function isValidAttendanceRecord(data) {
+      return data.keys().hasAll(['session_id', 'member_id', 'service_date', 'status', 'recorded_by', 'recorded_at', 'updated_at']) &&
+        data.keys().hasOnly(['session_id', 'member_id', 'service_date', 'status', 'note', 'recorded_by', 'recorded_at', 'updated_at']) &&
+        isValidId(data.session_id) &&
+        isValidId(data.member_id) &&
+        data.service_date is string && data.service_date.size() >= 1 && data.service_date.size() <= 20 &&
+        data.status in ['present', 'absent', 'excused'] &&
+        optStr(data, 'note', 300) &&
+        isValidId(data.recorded_by) &&
+        data.recorded_at is timestamp &&
+        data.updated_at is timestamp;
+    }
+
+    function isValidPastoralVisit(data) {
+      return data.keys().hasAll([
+          'member_id', 'reason', 'priority', 'planned_on',
+          'status', 'follow_up_needed', 'created_by', 'created_at', 'updated_at'
+        ]) &&
+        data.keys().hasOnly([
+          'member_id', 'reason', 'priority', 'planned_on', 'planned_time',
+          'meeting_place', 'visitor_name', 'assigned_to', 'status', 'visited_on',
+          'prep_notes', 'report_notes', 'prayer_request', 'follow_up_needed',
+          'next_visit_on', 'created_by', 'created_at', 'updated_at'
+        ]) &&
+        isValidId(data.member_id) &&
+        data.reason in ['absence', 'illness', 'bereavement', 'new_member', 'encouragement', 'family', 'other'] &&
+        data.priority in ['urgent', 'normal', 'low'] &&
+        data.planned_on is string && data.planned_on.size() >= 1 && data.planned_on.size() <= 20 &&
+        optStr(data, 'planned_time', 10) &&
+        optStr(data, 'meeting_place', 200) &&
+        optStr(data, 'visitor_name', 120) &&
+        optStr(data, 'assigned_to', 128) &&
+        data.status in ['planned', 'visited', 'absent_home', 'reschedule', 'cancelled'] &&
+        optStr(data, 'visited_on', 20) &&
+        optStr(data, 'prep_notes', 500) &&
+        optStr(data, 'report_notes', 1000) &&
+        optStr(data, 'prayer_request', 500) &&
+        data.follow_up_needed is bool &&
+        optStr(data, 'next_visit_on', 20) &&
+        isValidId(data.created_by) &&
+        data.created_at is timestamp &&
+        data.updated_at is timestamp;
+    }
+
+    function isValidNewcomer(data) {
+      return data.keys().hasAll([
+          'visit_date', 'full_name', 'follow_up_status', 'recorded_by', 'created_at', 'updated_at'
+        ]) &&
+        data.keys().hasOnly([
+          'session_id', 'visit_date', 'full_name', 'phone', 'whatsapp',
+          'neighborhood_id', 'address', 'invited_by', 'prayer_request',
+          'follow_up_status', 'converted_member_id', 'notes',
+          'recorded_by', 'created_at', 'updated_at'
+        ]) &&
+        optStr(data, 'session_id', 128) &&
+        data.visit_date is string && data.visit_date.size() >= 1 && data.visit_date.size() <= 20 &&
+        data.full_name is string && data.full_name.size() >= 1 && data.full_name.size() <= 150 &&
+        optStr(data, 'phone', 40) &&
+        optStr(data, 'whatsapp', 40) &&
+        optStr(data, 'neighborhood_id', 128) &&
+        optStr(data, 'address', 200) &&
+        optStr(data, 'invited_by', 120) &&
+        optStr(data, 'prayer_request', 500) &&
+        data.follow_up_status in ['pending', 'contacted', 'visit_planned', 'integrated'] &&
+        optStr(data, 'converted_member_id', 128) &&
+        optStr(data, 'notes', 500) &&
+        isValidId(data.recorded_by) &&
+        data.created_at is timestamp &&
+        data.updated_at is timestamp;
+    }
+
+    function isValidPastoralCase(data) {
+      return data.keys().hasAll([
+          'person_name', 'category', 'urgency', 'summary', 'prayer_status',
+          'created_by', 'created_at', 'updated_at'
+        ]) &&
+        data.keys().hasOnly([
+          'member_id', 'person_name', 'category', 'urgency', 'summary',
+          'prayer_status', 'pastor_note', 'source_visit_id',
+          'created_by', 'created_at', 'updated_at'
+        ]) &&
+        optStr(data, 'member_id', 128) &&
+        data.person_name is string && data.person_name.size() >= 1 && data.person_name.size() <= 150 &&
+        data.category in ['prayer', 'illness', 'bereavement', 'hospital', 'family', 'thanksgiving', 'other'] &&
+        data.urgency in ['urgent', 'normal'] &&
+        data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 600 &&
+        data.prayer_status in ['in_prayer', 'sent_to_pastor', 'resolved'] &&
+        optStr(data, 'pastor_note', 500) &&
+        optStr(data, 'source_visit_id', 128) &&
+        isValidId(data.created_by) &&
+        data.created_at is timestamp &&
+        data.updated_at is timestamp;
+    }
+
+    function isValidDeaconDuty(data) {
+      return data.keys().hasAll([
+          'service_date', 'service_type', 'duty_role', 'deacon_name',
+          'status', 'created_by', 'created_at', 'updated_at'
+        ]) &&
+        data.keys().hasOnly([
+          'service_date', 'service_type', 'service_title', 'duty_role',
+          'deacon_name', 'assigned_to', 'status', 'notes',
+          'created_by', 'created_at', 'updated_at'
+        ]) &&
+        data.service_date is string && data.service_date.size() >= 1 && data.service_date.size() <= 20 &&
+        data.service_type in ['sunday_service', 'midweek_service', 'prayer', 'youth', 'special', 'other'] &&
+        optStr(data, 'service_title', 120) &&
+        data.duty_role in ['accueil', 'rangees', 'sainte_cene', 'ordre', 'visites', 'autre'] &&
+        data.deacon_name is string && data.deacon_name.size() >= 1 && data.deacon_name.size() <= 120 &&
+        optStr(data, 'assigned_to', 128) &&
+        data.status in ['scheduled', 'confirmed', 'completed', 'excused'] &&
+        optStr(data, 'notes', 300) &&
+        isValidId(data.created_by) &&
+        data.created_at is timestamp &&
+        data.updated_at is timestamp;
+    }
+
+    // ---------- Profiles ----------
+    match /profiles/{userId} {
+      allow get: if isValidId(userId) && isVerified() && (
+        request.auth.uid == userId ||
+        (existing().church_id == 'main' && isBootstrappedAdmin()) ||
+        (hasProfile() && myProfile().church_id == existing().church_id && myProfile().active == true && myProfile().role in ['super_admin', 'admin', 'treasurer', 'collector', 'neighborhood_manager', 'auditor', 'deacon'])
+      );
+      allow list: if isVerified() && (
+        (resource.data.church_id == 'main' && isBootstrappedAdmin()) ||
+        (hasProfile() && myProfile().church_id == resource.data.church_id && myProfile().active == true && myProfile().role in ['super_admin', 'admin', 'treasurer', 'collector', 'neighborhood_manager', 'auditor', 'deacon'])
+      );
+      allow create: if isValidId(userId) &&
+        isVerified() &&
+        isValidProfile(incoming(), userId) &&
+        incoming().created_at == request.time &&
+        incoming().updated_at == request.time && (
+          (isSuperAdmin(incoming().church_id) && incoming().active == true) ||
+          (request.auth.uid == userId && isBootstrappedAdmin() && incoming().church_id == 'main' && incoming().role == 'super_admin' && incoming().active == true) ||
+          (
+            request.auth.uid == userId &&
+            request.auth.token.email_verified == true &&
+            incoming().church_id != 'main' &&
+            incoming().church_id.size() >= 3 &&
+            incoming().role == 'super_admin' &&
+            incoming().active == true &&
+            (!('member_id' in incoming()) || incoming().member_id == null) &&
+            !exists(/databases/$(database)/documents/churches/$(incoming().church_id)) &&
+            existsAfter(/databases/$(database)/documents/churches/$(incoming().church_id)) &&
+            getAfter(/databases/$(database)/documents/churches/$(incoming().church_id)).data.owner_uid == request.auth.uid
+          )
+        );
+      allow update: if isValidId(userId) &&
+        isVerified() &&
+        isValidProfile(incoming(), userId) &&
+        incoming().id == existing().id &&
+        incoming().church_id == existing().church_id &&
+        incoming().created_at == existing().created_at &&
+        incoming().updated_at == request.time && (
+          (isSuperAdmin(existing().church_id) && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'active', 'full_name', 'username', 'member_id', 'updated_at'])) ||
+          (request.auth.uid == userId && incoming().diff(existing()).affectedKeys().hasOnly(['full_name', 'updated_at']))
+        );
+      allow delete: if false;
+    }
+
+    // ---------- Password Reset Requests (super_admin inbox) ----------
+    match /password_reset_requests/{requestId} {
+      allow get: if isValidId(requestId) && isSuperAdmin('main');
+      allow list: if isSuperAdmin('main');
+      allow create: if isValidId(requestId) &&
+        isValidPasswordResetRequest(incoming()) &&
+        incoming().status == 'pending' &&
+        incoming().created_at == request.time &&
+        (!('resolved_at' in incoming()) || incoming().resolved_at == null) &&
+        (!('resolved_by' in incoming()) || incoming().resolved_by == null);
+      allow update: if isValidId(requestId) &&
+        isSuperAdmin('main') &&
+        isValidPasswordResetRequest(incoming()) &&
+        existing().status == 'pending' &&
+        incoming().username == existing().username &&
+        incoming().created_at == existing().created_at &&
+        incoming().status == 'resolved' &&
+        incoming().resolved_by == request.auth.uid &&
+        incoming().resolved_at == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'resolved_by', 'resolved_at']);
+      allow delete: if false;
+    }
+
+    // ---------- Public Receipt Verification (zero PII, get-only) ----------
+    match /receipt_verifications/{token} {
+      allow get: if isValidId(token);
+      allow list: if false;
+      allow create: if isValidId(token) &&
+        isVerified() &&
+        isValidReceiptVerification(incoming()) &&
+        isCollectorOrFinance(incoming().church_id) &&
+        guardDemoFlag(incoming(), incoming().church_id) &&
+        (incoming().occurred_at == request.time || isDemoCreate(incoming(), incoming().church_id));
+      allow update: if isValidId(token) &&
+        isVerified() &&
+        isValidReceiptVerification(incoming()) &&
+        isStaff(existing().church_id) &&
+        incoming().church_id == existing().church_id &&
+        incoming().receipt_no == existing().receipt_no &&
+        incoming().amount == existing().amount &&
+        incoming().currency == existing().currency &&
+        incoming().occurred_at == existing().occurred_at &&
+        incoming().church_name == existing().church_name &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['state']) && (
+          (incoming().state == 'void_requested' && existing().state == 'validated') ||
+          (isFinanceAdmin(existing().church_id) && incoming().state in ['validated', 'voided'])
+        );
+      allow delete: if isValidId(token) && isSuperAdmin(existing().church_id) && isDemoDoc(existing());
+    }
+
+    // ---------- Username-to-Church Routing Lookup (no PII, get-only) ----------
+    match /username_directory/{username} {
+      allow get: if isValidUsername(username);
+      allow list: if false;
+      allow create: if isValidUsername(username) &&
+        isVerified() &&
+        isValidUsernameDirectory(incoming(), username) &&
+        isSuperAdmin(incoming().church_id);
+      allow update, delete: if false;
+    }
+
+    // ---------- Church Tenant & Subcollections ----------
+    match /churches/{churchId} {
+      allow get: if isValidId(churchId) && isActiveMemberOf(churchId);
+      allow list: if false;
+      allow create: if isValidId(churchId) &&
+        churchId.size() >= 3 &&
+        isVerified() &&
+        isValidChurch(incoming()) &&
+        incoming().created_at == request.time && (
+          (churchId == 'main' && isBootstrappedAdmin() && (!('owner_uid' in incoming()) || incoming().owner_uid == null || incoming().owner_uid == request.auth.uid)) ||
+          (
+            churchId != 'main' &&
+            request.auth.token.email_verified == true &&
+            ('owner_uid' in incoming()) &&
+            incoming().owner_uid == request.auth.uid &&
+            !exists(/databases/$(database)/documents/churches/$(churchId)) &&
+            !exists(profilePath(request.auth.uid)) &&
+            existsAfter(profilePath(request.auth.uid)) &&
+            getAfter(profilePath(request.auth.uid)).data.church_id == churchId &&
+            getAfter(profilePath(request.auth.uid)).data.role == 'super_admin' &&
+            getAfter(profilePath(request.auth.uid)).data.active == true
+          )
+        );
+      allow update: if isValidId(churchId) &&
+        isSettingsAdmin(churchId) &&
+        isValidChurch(incoming()) &&
+        ((!('owner_uid' in existing()) && !('owner_uid' in incoming())) || (('owner_uid' in existing()) && ('owner_uid' in incoming()) && incoming().owner_uid == existing().owner_uid)) &&
+        incoming().created_at == existing().created_at &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'currency']);
+      allow delete: if false;
+
+      match /password_reset_requests/{requestId} {
+        allow get: if isValidId(churchId) && isValidId(requestId) && isSuperAdmin(churchId);
+        allow list: if isSuperAdmin(churchId);
+        allow create: if isValidId(churchId) &&
+          isValidId(requestId) &&
+          exists(/databases/$(database)/documents/churches/$(churchId)) &&
+          isValidPasswordResetRequest(incoming()) &&
+          incoming().status == 'pending' &&
+          incoming().created_at == request.time &&
+          (!('resolved_at' in incoming()) || incoming().resolved_at == null) &&
+          (!('resolved_by' in incoming()) || incoming().resolved_by == null);
+        allow update: if isValidId(churchId) &&
+          isValidId(requestId) &&
+          isSuperAdmin(churchId) &&
+          isValidPasswordResetRequest(incoming()) &&
+          existing().status == 'pending' &&
+          incoming().username == existing().username &&
+          incoming().created_at == existing().created_at &&
+          incoming().status == 'resolved' &&
+          incoming().resolved_by == request.auth.uid &&
+          incoming().resolved_at == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'resolved_by', 'resolved_at']);
+        allow delete: if false;
+      }
+
+      match /neighborhoods/{neighborhoodId} {
+        allow get: if isValidId(churchId) && isValidId(neighborhoodId) && isActiveMemberOf(churchId);
+        allow list: if isActiveMemberOf(churchId);
+        allow create: if isValidId(churchId) && isValidId(neighborhoodId) && isFinanceAdmin(churchId) && isValidNeighborhood(incoming()) && guardDemoFlag(incoming(), churchId) && incoming().created_at == request.time;
+        allow update: if isValidId(churchId) && isValidId(neighborhoodId) && isFinanceAdmin(churchId) && isValidNeighborhood(incoming()) && incoming().created_at == existing().created_at && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'commune']);
+        allow delete: if isValidId(churchId) && isValidId(neighborhoodId) && isSuperAdmin(churchId) && isDemoDoc(existing());
+      }
+
+      match /church_groups/{groupId} {
+        allow get: if isValidId(churchId) && isValidId(groupId) && isActiveMemberOf(churchId);
+        allow list: if isActiveMemberOf(churchId);
+        allow create: if isValidId(churchId) && isValidId(groupId) && isFinanceAdmin(churchId) && isValidChurchGroup(incoming()) && guardDemoFlag(incoming(), churchId) && incoming().created_at == request.time;
+        allow update: if isValidId(churchId) && isValidId(groupId) && isFinanceAdmin(churchId) && isValidChurchGroup(incoming()) && incoming().created_at == existing().created_at && incoming().diff(existing()).affectedKeys().hasOnly(['name']);
+        allow delete: if isValidId(churchId) && isValidId(groupId) && isSuperAdmin(churchId) && isDemoDoc(existing());
+      }
+
+      match /members/{memberId} {
+        allow get: if isValidId(churchId) && isValidId(memberId) && (isStaff(churchId) || isDeacon(churchId) || isLinkedMember(churchId, memberId));
+        allow list: if isStaff(churchId) || isDeacon(churchId);
+        allow create: if isValidId(churchId) && isValidId(memberId) && isMemberDirectoryWriter(churchId) && isValidMember(incoming()) && guardDemoFlag(incoming(), churchId) && incoming().created_by == request.auth.uid && incoming().created_at == request.time && incoming().updated_at == request.time;
+        allow update: if isValidId(churchId) && isValidId(memberId) && isMemberDirectoryWriter(churchId) && isValidMember(incoming()) && incoming().created_by == existing().created_by && incoming().created_at == existing().created_at && incoming().updated_at == request.time && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['full_name', 'sex', 'phone', 'whatsapp', 'address', 'avenue', 'neighborhood_id', 'group_id', 'notes', 'updated_at']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updated_at'])
+        );
+        allow delete: if isValidId(churchId) && isValidId(memberId) && isSuperAdmin(churchId) && isDemoDoc(existing());
+      }
+
+      match /campaigns/{campaignId} {
+        allow get: if isValidId(churchId) && isValidId(campaignId) && isActiveMemberOf(churchId);
+        allow list: if isActiveMemberOf(churchId);
+        allow create: if isValidId(churchId) && isValidId(campaignId) && isFinanceAdmin(churchId) && isValidCampaign(incoming()) && guardDemoFlag(incoming(), churchId) && incoming().created_by == request.auth.uid && incoming().created_at == request.time && incoming().updated_at == request.time;
+        allow update: if isValidId(churchId) && isValidId(campaignId) && isFinanceAdmin(churchId) && isValidCampaign(incoming()) && incoming().created_by == existing().created_by && incoming().created_at == existing().created_at && incoming().updated_at == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'target_amount', 'currency', 'starts_on', 'due_on', 'state', 'allow_overpayment', 'updated_at']);
+        allow delete: if isValidId(churchId) && isValidId(campaignId) && isSuperAdmin(churchId) && isDemoDoc(existing());
+      }
+
+      match /pledges/{pledgeId} {
+        allow get: if isValidId(churchId) && isValidId(pledgeId) && (isStaff(churchId) || isLinkedMember(churchId, existing().member_id));
+        allow list: if isStaff(churchId) || isLinkedMember(churchId, resource.data.member_id);
+        allow create: if isValidId(churchId) && isValidId(pledgeId) &&
+          isFinanceAdmin(churchId) &&
+          isValidPledge(incoming()) &&
+          guardDemoFlag(incoming(), churchId) &&
+          incoming().created_by == request.auth.uid && (
+            isDemoCreate(incoming(), churchId) || (
+              incoming().paid_amount == 0 &&
+              incoming().balance == incoming().amount &&
+              incoming().status == 'non_commence'
+            )
+          ) &&
+          incoming().created_at == request.time &&
+          incoming().updated_at == request.time &&
+          existsAfter(/databases/$(database)/documents/churches/$(churchId)/members/$(incoming().member_id)) &&
+          existsAfter(/databases/$(database)/documents/churches/$(churchId)/campaigns/$(incoming().campaign_id));
+        allow update: if isValidId(churchId) && isValidId(pledgeId) &&
+          isValidPledge(incoming()) &&
+          incoming().member_id == existing().member_id &&
+          incoming().campaign_id == existing().campaign_id &&
+          incoming().created_by == existing().created_by &&
+          incoming().created_at == existing().created_at &&
+          incoming().updated_at == request.time &&
+          existing().status != 'annule' && (
+            (isCollectorOrFinance(churchId) && incoming().diff(existing()).affectedKeys().hasOnly(['paid_amount', 'balance', 'status', 'updated_at'])) ||
+            (isFinanceAdmin(churchId) && incoming().diff(existing()).affectedKeys().hasOnly(['due_on', 'note', 'status', 'updated_at']))
+          );
+        allow delete: if isValidId(churchId) && isValidId(pledgeId) && isSuperAdmin(churchId) && isDemoDoc(existing());
+      }
+
+      match /cash_sessions/{sessionId} {
+        allow get: if isValidId(churchId) && isValidId(sessionId) && (isFinanceAdmin(churchId) || (isCollectorOrFinance(churchId) && existing().collector_id == request.auth.uid));
+        allow list: if isFinanceAdmin(churchId) || (isCollectorOrFinance(churchId) && resource.data.collector_id == request.auth.uid);
+        allow create: if isValidId(churchId) && isValidId(sessionId) &&
+          isCollectorOrFinance(churchId) &&
+          isValidCashSession(incoming()) &&
+          incoming().collector_id == request.auth.uid &&
+          incoming().state == 'open' &&
+          incoming().opened_at == request.time;
+        allow update: if isValidId(churchId) && isValidId(sessionId) &&
+          isValidCashSession(incoming()) &&
+          incoming().collector_id == existing().collector_id &&
+          incoming().opened_at == existing().opened_at &&
+          existing().state == 'open' &&
+          (isCollectorOrFinance(churchId) && (existing().collector_id == request.auth.uid || isFinanceAdmin(churchId))) &&
+          incoming().state == 'closed' &&
+          incoming().closed_at == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['state', 'closed_at', 'declared_cash', 'variance_note']);
+        allow delete: if false;
+      }
+
+      match /cash_handovers/{handoverId} {
+        allow get: if isValidId(churchId) && isValidId(handoverId) && (isFinanceAdmin(churchId) || (isCollectorOrFinance(churchId) && existing().collector_id == request.auth.uid));
+        allow list: if isFinanceAdmin(churchId) || (isCollectorOrFinance(churchId) && resource.data.collector_id == request.auth.uid);
+        allow create: if isValidId(churchId) && isValidId(handoverId) &&
+          isCollectorOrFinance(churchId) &&
+          isValidCashHandover(incoming()) &&
+          incoming().collector_id == request.auth.uid &&
+          incoming().state == 'submitted' &&
+          incoming().submitted_at == request.time &&
+          exists(/databases/$(database)/documents/churches/$(churchId)/cash_sessions/$(incoming().session_id));
+        allow update: if isValidId(churchId) && isValidId(handoverId) &&
+          isFinanceAdmin(churchId) &&
+          isValidCashHandover(incoming()) &&
+          existing().state == 'submitted' &&
+          incoming().session_id == existing().session_id &&
+          incoming().collector_id == existing().collector_id &&
+          incoming().amount == existing().amount &&
+          incoming().slip_no == existing().slip_no &&
+          incoming().submitted_at == existing().submitted_at &&
+          incoming().validated_by == request.auth.uid &&
+          incoming().validated_at == request.time &&
+          incoming().state in ['validated', 'rejected'] &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['state', 'validated_by', 'validated_at', 'rejection_reason']);
+        allow delete: if false;
+      }
+
+      match /payments/{paymentId} {
+        allow get: if isValidId(churchId) && isValidId(paymentId) && (isStaff(churchId) || isLinkedMember(churchId, existing().member_id));
+        allow list: if isStaff(churchId) || isLinkedMember(churchId, resource.data.member_id);
+        allow create: if isValidId(churchId) && isValidId(paymentId) &&
+          isCollectorOrFinance(churchId) &&
+          isValidPayment(incoming(), paymentId) &&
+          guardDemoFlag(incoming(), churchId) &&
+          incoming().collector_id == request.auth.uid && (
+            incoming().state in ['pending', 'validated'] ||
+            (isDemoCreate(incoming(), churchId) && incoming().state == 'void_requested')
+          ) &&
+          (incoming().occurred_at == request.time || isDemoCreate(incoming(), churchId)) &&
+          incoming().created_at == request.time &&
+          existsAfter(/databases/$(database)/documents/churches/$(churchId)/pledges/$(incoming().pledge_id)) &&
+          existsAfter(/databases/$(database)/documents/receipt_verifications/$(incoming().verification_token));
+        allow update: if isValidId(churchId) && isValidId(paymentId) &&
+          isValidPayment(incoming(), paymentId) &&
+          incoming().pledge_id == existing().pledge_id &&
+          incoming().member_id == existing().member_id &&
+          incoming().campaign_id == existing().campaign_id &&
+          incoming().collector_id == existing().collector_id &&
+          incoming().client_id == existing().client_id &&
+          incoming().amount == existing().amount &&
+          incoming().currency == existing().currency &&
+          incoming().method == existing().method &&
+          incoming().receipt_no == existing().receipt_no &&
+          incoming().verification_token == existing().verification_token &&
+          incoming().occurred_at == existing().occurred_at &&
+          incoming().created_at == existing().created_at &&
+          existing().state != 'voided' && (
+            (isStaff(churchId) && existing().state == 'validated' && incoming().state == 'void_requested' && incoming().diff(existing()).affectedKeys().hasOnly(['state', 'void_reason'])) ||
+            (isFinanceAdmin(churchId) && existing().state == 'pending' && incoming().state == 'validated' && incoming().validated_by == request.auth.uid && incoming().validated_at == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['state', 'validated_by', 'validated_at'])) ||
+            (isFinanceAdmin(churchId) && existing().state == 'pending' && incoming().state == 'voided' && incoming().voided_by == request.auth.uid && incoming().voided_at == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['state', 'voided_by', 'voided_at', 'void_reason'])) ||
+            (isFinanceAdmin(churchId) && existing().state == 'void_requested' && incoming().state == 'voided' && incoming().voided_by == request.auth.uid && incoming().voided_at == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['state', 'voided_by', 'voided_at'])) ||
+            (isFinanceAdmin(churchId) && existing().state == 'void_requested' && incoming().state == 'validated' && incoming().diff(existing()).affectedKeys().hasOnly(['state', 'void_reason']))
+          );
+        allow delete: if isValidId(churchId) && isValidId(paymentId) && isSuperAdmin(churchId) && isDemoDoc(existing());
+      }
+
+      match /collection_visits/{visitId} {
+        allow get: if isValidId(churchId) && isValidId(visitId) && isStaff(churchId);
+        allow list: if isStaff(churchId);
+        allow create: if isValidId(churchId) && isValidId(visitId) &&
+          isRecoveryPlanner(churchId) &&
+          isValidCollectionVisit(incoming()) &&
+          guardDemoFlag(incoming(), churchId) &&
+          incoming().created_at == request.time &&
+          incoming().updated_at == request.time;
+        allow update: if isValidId(churchId) && isValidId(visitId) &&
+          isValidCollectionVisit(incoming()) &&
+          incoming().member_id == existing().member_id &&
+          incoming().campaign_id == existing().campaign_id &&
+          incoming().collector_id == existing().collector_id &&
+          incoming().created_at == existing().created_at &&
+          incoming().updated_at == request.time &&
+          (isRecoveryPlanner(churchId) || (isCollectorOrFinance(churchId) && existing().collector_id == request.auth.uid)) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes', 'updated_at']);
+        allow delete: if isValidId(churchId) && isValidId(visitId) && isSuperAdmin(churchId) && isDemoDoc(existing());
+      }
+
+      match /audit_logs/{logId} {
+        allow get: if isValidId(churchId) && isValidId(logId) && isAuditReader(churchId);
+        allow list: if isAuditReader(churchId);
+        allow create: if isValidId(churchId) && isValidId(logId) &&
+          (isStaff(churchId) || isDeacon(churchId)) &&
+          isValidAuditLog(incoming()) &&
+          incoming().actor_id == request.auth.uid &&
+          incoming().occurred_at == request.time;
+        allow update, delete: if false;
+      }
+
+      match /attendance_sessions/{sessionId} {
+        allow get: if isValidId(churchId) && isValidId(sessionId) && isAttendanceOperator(churchId);
+        allow list: if isAttendanceOperator(churchId);
+        allow create: if isValidId(churchId) && isValidId(sessionId) &&
+          isAttendanceOperator(churchId) &&
+          isValidAttendanceSession(incoming()) &&
+          incoming().created_by == request.auth.uid &&
+          incoming().created_at == request.time &&
+          incoming().updated_at == request.time;
+        allow update: if isValidId(churchId) && isValidId(sessionId) &&
+          isAttendanceOperator(churchId) &&
+          isValidAttendanceSession(incoming()) &&
+          incoming().created_by == existing().created_by &&
+          incoming().created_at == existing().created_at &&
+          incoming().updated_at == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'service_date', 'service_type', 'status',
+            'present_count', 'absent_count', 'excused_count',
+            'headcount_men', 'headcount_women', 'headcount_children', 'headcount_visitors',
+            'notes', 'updated_at'
+          ]);
+        allow delete: if isValidId(churchId) && isValidId(sessionId) && isSuperAdmin(churchId);
+      }
+
+      match /attendance_records/{recordId} {
+        allow get: if isValidId(churchId) && isValidId(recordId) && isAttendanceOperator(churchId);
+        allow list: if isAttendanceOperator(churchId);
+        allow create: if isValidId(churchId) && isValidId(recordId) &&
+          isAttendanceOperator(churchId) &&
+          isValidAttendanceRecord(incoming()) &&
+          incoming().recorded_by == request.auth.uid &&
+          incoming().recorded_at == request.time &&
+          incoming().updated_at == request.time &&
+          existsAfter(/databases/$(database)/documents/churches/$(churchId)/attendance_sessions/$(incoming().session_id)) &&
+          exists(/databases/$(database)/documents/churches/$(churchId)/members/$(incoming().member_id));
+        allow update: if isValidId(churchId) && isValidId(recordId) &&
+          isAttendanceOperator(churchId) &&
+          isValidAttendanceRecord(incoming()) &&
+          incoming().session_id == existing().session_id &&
+          incoming().member_id == existing().member_id &&
+          incoming().recorded_by == request.auth.uid &&
+          incoming().recorded_at == existing().recorded_at &&
+          incoming().updated_at == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['service_date', 'status', 'note', 'recorded_by', 'updated_at']);
+        allow delete: if isValidId(churchId) && isValidId(recordId) && isAttendanceOperator(churchId);
+      }
+
+      match /pastoral_visits/{visitId} {
+        allow get: if isValidId(churchId) && isValidId(visitId) && isAttendanceOperator(churchId);
+        allow list: if isAttendanceOperator(churchId);
+        allow create: if isValidId(churchId) && isValidId(visitId) &&
+          isAttendanceOperator(churchId) &&
+          isValidPastoralVisit(incoming()) &&
+          incoming().created_by == request.auth.uid &&
+          incoming().created_at == request.time &&
+          incoming().updated_at == request.time &&
+          exists(/databases/$(database)/documents/churches/$(churchId)/members/$(incoming().member_id));
+        allow update: if isValidId(churchId) && isValidId(visitId) &&
+          isAttendanceOperator(churchId) &&
+          isValidPastoralVisit(incoming()) &&
+          incoming().member_id == existing().member_id &&
+          incoming().created_by == existing().created_by &&
+          incoming().created_at == existing().created_at &&
+          incoming().updated_at == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'reason', 'priority', 'planned_on', 'planned_time',
+            'meeting_place', 'visitor_name', 'assigned_to', 'status', 'visited_on',
+            'prep_notes', 'report_notes', 'prayer_request', 'follow_up_needed',
+            'next_visit_on', 'updated_at'
+          ]);
+        allow delete: if isValidId(churchId) && isValidId(visitId) && (
+          isSuperAdmin(churchId) ||
+          (isAttendanceOperator(churchId) && existing().created_by == request.auth.uid && existing().status == 'planned')
+        );
+      }
+
+      match /newcomers/{newcomerId} {
+        allow get: if isValidId(churchId) && isValidId(newcomerId) && isAttendanceOperator(churchId);
+        allow list: if isAttendanceOperator(churchId);
+        allow create: if isValidId(churchId) && isValidId(newcomerId) &&
+          isAttendanceOperator(churchId) &&
+          isValidNewcomer(incoming()) &&
+          incoming().recorded_by == request.auth.uid &&
+          incoming().created_at == request.time &&
+          incoming().updated_at == request.time;
+        allow update: if isValidId(churchId) && isValidId(newcomerId) &&
+          isAttendanceOperator(churchId) &&
+          isValidNewcomer(incoming()) &&
+          incoming().recorded_by == existing().recorded_by &&
+          incoming().created_at == existing().created_at &&
+          incoming().updated_at == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'full_name', 'phone', 'whatsapp', 'neighborhood_id', 'address',
+            'invited_by', 'prayer_request', 'follow_up_status', 'converted_member_id',
+            'notes', 'updated_at'
+          ]);
+        allow delete: if isValidId(churchId) && isValidId(newcomerId) && (
+          isSuperAdmin(churchId) ||
+          (isAttendanceOperator(churchId) && existing().recorded_by == request.auth.uid)
+        );
+      }
+
+      match /pastoral_cases/{caseId} {
+        allow get: if isValidId(churchId) && isValidId(caseId) && isAttendanceOperator(churchId);
+        allow list: if isAttendanceOperator(churchId);
+        allow create: if isValidId(churchId) && isValidId(caseId) &&
+          isAttendanceOperator(churchId) &&
+          isValidPastoralCase(incoming()) &&
+          incoming().created_by == request.auth.uid &&
+          incoming().created_at == request.time &&
+          incoming().updated_at == request.time;
+        allow update: if isValidId(churchId) && isValidId(caseId) &&
+          isAttendanceOperator(churchId) &&
+          isValidPastoralCase(incoming()) &&
+          incoming().created_by == existing().created_by &&
+          incoming().created_at == existing().created_at &&
+          incoming().updated_at == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'member_id', 'person_name', 'category', 'urgency',
+            'summary', 'prayer_status', 'pastor_note', 'source_visit_id', 'updated_at'
+          ]);
+        allow delete: if isValidId(churchId) && isValidId(caseId) && (
+          isSuperAdmin(churchId) ||
+          (isAttendanceOperator(churchId) && existing().created_by == request.auth.uid && existing().prayer_status != 'resolved')
+        );
+      }
+
+      match /deacon_duties/{dutyId} {
+        allow get: if isValidId(churchId) && isValidId(dutyId) && isAttendanceOperator(churchId);
+        allow list: if isAttendanceOperator(churchId);
+        allow create: if isValidId(churchId) && isValidId(dutyId) &&
+          isAttendanceOperator(churchId) &&
+          isValidDeaconDuty(incoming()) &&
+          incoming().created_by == request.auth.uid &&
+          incoming().created_at == request.time &&
+          incoming().updated_at == request.time;
+        allow update: if isValidId(churchId) && isValidId(dutyId) &&
+          isAttendanceOperator(churchId) &&
+          isValidDeaconDuty(incoming()) &&
+          incoming().created_by == existing().created_by &&
+          incoming().created_at == existing().created_at &&
+          incoming().updated_at == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'service_date', 'service_type', 'service_title', 'duty_role',
+            'deacon_name', 'assigned_to', 'status', 'notes', 'updated_at'
+          ]);
+        allow delete: if isValidId(churchId) && isValidId(dutyId) && (
+          isSuperAdmin(churchId) ||
+          (isAttendanceOperator(churchId) && existing().created_by == request.auth.uid)
+        );
+      }
+
+      match /settings/{settingsId} {
+        allow get: if isValidId(churchId) && isValidId(settingsId) && isStaff(churchId);
+        allow list: if false;
+        allow create: if isValidId(churchId) && isValidId(settingsId) &&
+          isSettingsAdmin(churchId) &&
+          isValidSettings(incoming(), churchId) &&
+          incoming().updated_at == request.time;
+        allow update: if isValidId(churchId) && isValidId(settingsId) &&
+          isSettingsAdmin(churchId) &&
+          isValidSettings(incoming(), churchId) &&
+          incoming().church_id == existing().church_id &&
+          incoming().updated_at == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['require_payment_validation', 'allow_overpayment_default', 'gps_enabled', 'updated_at']);
+        allow delete: if false;
+      }
+    }
+  }
+}

@@ -1,37 +1,25 @@
 import { useEffect, useState } from 'react';
-import { supabase } from '../lib/supabase';
-
-interface AuditRow {
-  id: number;
-  action: string;
-  entity: string;
-  entity_id: string | null;
-  occurred_at: string;
-  metadata: Record<string, unknown>;
-  profiles?: { full_name: string } | null;
-}
+import { ShieldCheck } from 'lucide-react';
+import { listAuditLogs, type AuditLogRow } from '../lib/db';
+import { EmptyState } from '../components/EmptyState';
+import { useAuth } from '../lib/auth';
 
 export default function Audit() {
-  const [rows, setRows] = useState<AuditRow[]>([]);
+  const { authReady, profile } = useAuth();
+  const [rows, setRows] = useState<AuditLogRow[]>([]);
   const [entity, setEntity] = useState('');
   const [action, setAction] = useState('');
 
   async function search() {
-    let query = supabase
-      .from('audit_logs')
-      .select('id,action,entity,entity_id,occurred_at,metadata,profiles!audit_logs_actor_id_fkey(full_name)')
-      .order('occurred_at', { ascending: false })
-      .limit(100);
-    if (entity) query = query.eq('entity', entity);
-    if (action) query = query.eq('action', action);
-    const { data } = await query;
-    setRows((data || []) as unknown as AuditRow[]);
+    if (!profile) return;
+    setRows(await listAuditLogs(profile.church_id, { entity, action }));
   }
 
   useEffect(() => {
+    if (!authReady || !profile) return;
     search();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [authReady, profile?.church_id]);
 
   return (
     <>
@@ -51,33 +39,46 @@ export default function Audit() {
       </div>
 
       <section className="panel">
-        <table>
-          <thead>
-            <tr>
-              <th>Date</th>
-              <th>Utilisateur</th>
-              <th>Action</th>
-              <th>Table</th>
-              <th>Détail</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((r) => (
-              <tr key={r.id}>
-                <td>{new Date(r.occurred_at).toLocaleString('fr-CD')}</td>
-                <td>{r.profiles?.full_name ?? '—'}</td>
-                <td>{r.action}</td>
-                <td>{r.entity}</td>
-                <td className="mono-cell">{JSON.stringify(r.metadata)}</td>
-              </tr>
-            ))}
-            {!rows.length && (
+        <div className="panel-head">
+          <h2>Entrées ({rows.length})</h2>
+        </div>
+        <div className="table-wrap">
+          <table>
+            <thead>
               <tr>
-                <td colSpan={5}>Aucune entrée pour ces filtres.</td>
+                <th>Date</th>
+                <th>Utilisateur</th>
+                <th>Action</th>
+                <th>Table</th>
+                <th>Détail</th>
               </tr>
-            )}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.id}>
+                  <td className="mono text-secondary" style={{ fontSize: 12 }}>
+                    {new Date(r.occurred_at).toLocaleString('fr-CD')}
+                  </td>
+                  <td>{r.profiles?.full_name ?? '—'}</td>
+                  <td className="mono">{r.action}</td>
+                  <td className="mono text-secondary">{r.entity}</td>
+                  <td className="mono-cell">{JSON.stringify(r.metadata)}</td>
+                </tr>
+              ))}
+              {!rows.length && (
+                <tr>
+                  <td colSpan={5} className="empty-cell">
+                    <EmptyState
+                      icon={ShieldCheck}
+                      title="Aucune entrée trouvée"
+                      description="Les opérations sensibles journalisées apparaîtront ici."
+                    />
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
       </section>
     </>
   );
